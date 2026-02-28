@@ -1,0 +1,21 @@
+# Credentials - never commit
+creds.env
+.env
+*.env
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+
+# IDE (optional - remove .vscode/ if you want to commit launch.json)
+.idea/
+
+SETUP_GITHUB_ACTIONS.md

@@ -1,0 +1,26 @@
+{
+    // Use IntelliSense to learn about possible attributes.
+    // Hover to view descriptions of existing attributes.
+    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Sync: Morning",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/sync_habitica_to_notion.py",
+            "args": ["--run", "morning"],
+            "console": "integratedTerminal",
+            "envFile": "${workspaceFolder}/creds.env"
+        },
+        {
+            "name": "Sync: Night",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/sync_habitica_to_notion.py",
+            "args": ["--run", "night", "--date", "2026-03-01"],
+            "console": "integratedTerminal",
+            "envFile": "${workspaceFolder}/creds.env"
+        }
+    ]
+}
