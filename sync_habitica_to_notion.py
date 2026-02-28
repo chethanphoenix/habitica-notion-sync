@@ -68,6 +68,11 @@ def fetch_habitica_todos(user_id: str, api_token: str) -> list[dict]:
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
+def today_ist_str() -> str:
+    """Current date in IST (YYYY-MM-DD)."""
+    return datetime.now(IST).date().isoformat()
+
+
 def _completed_at_ist_date(ts) -> str:
     """Convert completedAt/dateCompleted (UTC) to IST date string (YYYY-MM-DD)."""
     if not ts:
@@ -431,11 +436,9 @@ def main() -> None:
 
     if args.date:
         target_str = args.date
-    elif args.run == "morning":
-        target_str = date.today().isoformat()
     else:
-        # Night run (12 AM): use yesterday - we're at start of new day, section/completed are from previous day
-        target_str = (date.today() - timedelta(days=1)).isoformat()
+        # Both morning (9 AM) and night (11:45 PM) use today in IST - same calendar day
+        target_str = today_ist_str()
 
     if args.run == "morning":
         n = run_morning_sync(user_id, api_token, notion_key, page_id, target_str)
