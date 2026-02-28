@@ -133,6 +133,11 @@ def to_do_block(content: str, checked: bool = False) -> dict:
     }
 
 
+def toggle_block(label: str) -> dict:
+    """Toggle block with label. Content appended separately (Notion may reject nested children at create)."""
+    return {"type": "toggle", "toggle": {"rich_text": rich_text(label)}}
+
+
 # --- Notion API ---
 
 
@@ -229,8 +234,8 @@ def build_column_list_with_content(tasks_blocks: list[dict]) -> dict:
 
 
 def _extract_rich_text(block: dict) -> str:
-    """Extract plain text from rich_text in a block (to_do, heading_2, etc.)."""
-    for key in ("to_do", "heading_2", "paragraph"):
+    """Extract plain text from rich_text in a block (to_do, heading_2, toggle, etc.)."""
+    for key in ("to_do", "heading_2", "paragraph", "toggle"):
         if key in block:
             parts = block[key].get("rich_text", [])
             return "".join(p.get("plain_text", "") for p in parts)
@@ -257,8 +262,8 @@ def find_todays_section(
     today_str: str,
 ) -> Optional[tuple[str, str, str, list[dict]]]:
     """
-    Find today's section on the page. Returns (tasks_col_id, pending_col_id, learnings_col_id, task_blocks)
-    or None if not found. task_blocks are to_do blocks in the Tasks column (excluding the "Tasks" heading).
+    Find today's section on the page. Returns (tasks_col_id, pending_col_id, learnings_col_id, tasks_col_children)
+    or None if not found. tasks_col_children are all blocks in the Tasks column (heading, to_do, toggle, etc.).
     """
     page_blocks = get_block_children(api_key, page_id)
     for i, block in enumerate(page_blocks):
@@ -279,26 +284,29 @@ def find_todays_section(
         tasks_col_id = columns[0]["id"]
         pending_col_id = columns[1]["id"]
         learnings_col_id = columns[2]["id"]
-        # Get task blocks from Tasks column (skip "Tasks" heading, collect to_do blocks)
         tasks_col_children = get_block_children(api_key, tasks_col_id)
-        task_blocks = [b for b in tasks_col_children if b.get("type") == "to_do"]
-        return (tasks_col_id, pending_col_id, learnings_col_id, task_blocks)
+        return (tasks_col_id, pending_col_id, learnings_col_id, tasks_col_children)
     return None
 
 
-def build_tasks_column_blocks(habitica_todos: list[dict]) -> tuple[list[dict], list[list[dict]]]:
-    """Build blocks for the Tasks column: heading + one to_do per task. Second return is checklist blocks per task (for later append as children)."""
+def build_tasks_column_blocks(habitica_todos: list[dict]) -> tuple[list[dict], list[list[dict]], list[Optional[str]]]:
+    """Build blocks for Tasks column. Returns (blocks, checklists, notes_list). notes_list[i]=notes for task i or None."""
     blocks = [heading_2("Tasks")]
     checklists: list[list[dict]] = []
+    notes_list: list[Optional[str]] = []
     for task in habitica_todos:
         text = (task.get("text") or "Untitled").strip() or "Untitled"
+        notes = (task.get("notes") or "").strip() or None
         checklist = task.get("checklist") or []
         blocks.append(to_do_block(text, checked=False))
+        if notes:
+            blocks.append(toggle_block("Description"))
+        notes_list.append(notes)
         checklists.append([
             to_do_block((item.get("text") or "").strip() or "Item", checked=bool(item.get("completed")))
             for item in checklist
         ])
-    return blocks, checklists
+    return blocks, checklists, notes_list
 
 
 def create_daily_section(
@@ -312,7 +320,7 @@ def create_daily_section(
     Notion rejects nested children on to_do at create; append checklists in separate requests.
     """
     section_heading = heading_2_with_date(today_str)
-    tasks_blocks, checklists = build_tasks_column_blocks(habitica_todos)
+    tasks_blocks, checklists, notes_list = build_tasks_column_blocks(habitica_todos)
     column_list_block = build_column_list_with_content(tasks_blocks)
     created = append_block_children(
         api_key,
@@ -322,16 +330,25 @@ def create_daily_section(
     )
     if len(created) < 2:
         raise SystemExit("Failed to create heading or column_list on Notion.")
-    # Append checklist items to each to_do (to_do blocks support children via append)
+    # Append checklist to each to_do, and notes to each Description toggle
     column_list_id = created[1]["id"]
     columns = get_block_children(api_key, column_list_id)
     if len(columns) >= 1:
         tasks_col_children = get_block_children(api_key, columns[0]["id"])
-        for i, block in enumerate(tasks_col_children):
+        to_do_idx = 0
+        for block in tasks_col_children:
             if block.get("type") == "to_do":
-                idx = i - 1  # tasks_col_children[0]=heading, [1+]=to_dos
-                if 0 <= idx < len(checklists) and checklists[idx]:
-                    append_block_children(api_key, block["id"], checklists[idx])
+                if to_do_idx < len(checklists) and checklists[to_do_idx]:
+                    append_block_children(api_key, block["id"], checklists[to_do_idx])
+                to_do_idx += 1
+            elif block.get("type") == "toggle" and to_do_idx > 0 and to_do_idx <= len(notes_list):
+                notes = notes_list[to_do_idx - 1]
+                if notes:
+                    append_block_children(
+                        api_key,
+                        block["id"],
+                        [{"type": "paragraph", "paragraph": {"rich_text": rich_text(notes[:2000])}}],
+                    )
 
 
 def _normalize_task_text(text: str) -> str:
@@ -378,7 +395,8 @@ def run_night_sync(
     section = find_todays_section(notion_key, page_id, today_str)
     if not section:
         raise SystemExit(f"No section found for today ({today_str}). Run morning sync first.")
-    tasks_col_id, pending_col_id, _, task_blocks = section
+    tasks_col_id, pending_col_id, _, tasks_col_children = section
+    task_blocks = [b for b in tasks_col_children if b.get("type") == "to_do"]
 
     marked_completed = 0
     moved_to_pending = 0
@@ -390,22 +408,62 @@ def run_night_sync(
             update_block(notion_key, block["id"], {"to_do": {"checked": True}})
             marked_completed += 1
         else:
-            # Move to Pending: append to Pending column, archive original from Tasks
-            append_block_children(notion_key, pending_col_id, [to_do_block(text, checked=False)])
-            moved_to_pending += 1
-            update_block(notion_key, block["id"], {"archived": True})
+            # Move to Pending: include Description toggle if present, archive both from Tasks
+            idx = next(i for i, b in enumerate(tasks_col_children) if b["id"] == block["id"])
+            next_block = tasks_col_children[idx + 1] if idx + 1 < len(tasks_col_children) else None
+            notes = None
+            toggle_to_archive = None
+            if (
+                next_block
+                and next_block.get("type") == "toggle"
+                and _extract_rich_text(next_block) == "Description"
+            ):
+                toggle_children = get_block_children(notion_key, next_block["id"])
+                notes = (
+                    "".join(_extract_rich_text(c) for c in toggle_children).strip() or None
+                    if toggle_children
+                    else None
+                )
+                toggle_to_archive = next_block
 
-    # Add completed tasks not already in Notion
+            blocks_to_append = [to_do_block(text, checked=False)]
+            if notes:
+                blocks_to_append.append(toggle_block("Description"))
+            created = append_block_children(notion_key, pending_col_id, blocks_to_append)
+            if notes and len(created) >= 2:
+                append_block_children(
+                    notion_key,
+                    created[-1]["id"],
+                    [{"type": "paragraph", "paragraph": {"rich_text": rich_text(notes[:2000])}}],
+                )
+
+            update_block(notion_key, block["id"], {"archived": True})
+            if toggle_to_archive:
+                update_block(notion_key, toggle_to_archive["id"], {"archived": True})
+            moved_to_pending += 1
+
+    # Add completed tasks not already in Notion (with Description toggle if notes exist)
     notion_task_texts = {_normalize_task_text(_extract_rich_text(b)) for b in task_blocks}
     added_completed = 0
     for task in completed:
         text = _task_text(task)
         if _normalize_task_text(text) not in notion_task_texts:
-            append_block_children(
+            blocks_to_append = [to_do_block(text, checked=True)]
+            notes = (task.get("notes") or "").strip() or None
+            if notes:
+                blocks_to_append.append(toggle_block("Description"))
+            created = append_block_children(
                 notion_key,
                 tasks_col_id,
-                [to_do_block(text, checked=True)],
+                blocks_to_append,
             )
+            if notes and len(created) >= 2:
+                toggle_id = created[-1]["id"]
+                append_block_children(
+                    notion_key,
+                    toggle_id,
+                    [{"type": "paragraph", "paragraph": {"rich_text": rich_text(notes[:2000])}}],
+                )
             added_completed += 1
             notion_task_texts.add(_normalize_task_text(text))  # avoid duplicates
 
