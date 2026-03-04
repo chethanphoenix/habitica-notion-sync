@@ -1,8 +1,8 @@
 name: Habitica-Notion Sync (Morning)
 on:
   schedule:
-    # 9 AM IST = 3:30 AM UTC
-    - cron: '30 3 * * *'
+    # 8 AM IST = 2:30 AM UTC (scheduled at 3:00 AM UTC to account for GitHub Actions delay)
+    - cron: '30 2 * * *'
   workflow_dispatch:  # Allow manual run from Actions tab
 jobs:
   sync:

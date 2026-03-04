@@ -18,7 +18,7 @@
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/sync_habitica_to_notion.py",
-            "args": ["--run", "night", "--date", "2026-03-01"],
+            "args": ["--run", "night", "--date", "2026-03-02"],
             "console": "integratedTerminal",
             "envFile": "${workspaceFolder}/creds.env"
         }
